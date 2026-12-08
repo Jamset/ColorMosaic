@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ColorMosaic</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #141521; color: #f5f2ff; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 920px; margin: auto; padding: clamp(20px, 5vw, 56px); }
+header { border-bottom: 1px solid #38394c; padding-bottom: 22px; }
+h1 { font-size: clamp(2.4rem, 7vw, 4.5rem); letter-spacing: -.07em; margin: 0; color: #d1c0ff; }
+h2 { margin: 0 0 8px; }
+p { color: #c7c3d9; margin: .5em 0; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(190px, 260px); gap: 24px; margin-top: 24px; }
+.panel { background: #202133; border: 1px solid #3b3c52; border-radius: 20px; padding: clamp(14px, 3vw, 24px); }
+.grid { display: grid; grid-template-columns: repeat(var(--size), minmax(0, 1fr)); gap: 2px; }
+.cell { border: 0; padding: 0; border-radius: 3px; aspect-ratio: 1; background: var(--paint, #313348); }
+button { cursor: pointer; font: inherit; }
+button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; position: relative; z-index: 1; }
+#reference { max-width: 160px; margin: 12px 0 20px; }
+#palette, .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.swatch, .action { color: #fff; border: 1px solid #686880; background: #303148; border-radius: 10px; padding: 8px 12px; min-height: 42px; }
+.swatch[aria-pressed="true"] { border-color: #ddccff; background: #544276; box-shadow: inset 0 0 0 1px #ddccff; }
+.dot { display: inline-block; width: .9em; height: .9em; border-radius: 50%; margin-right: 6px; background: var(--paint); vertical-align: -.04em; }
+.actions { margin-top: 14px; }
+#next { background: #d1c0ff; color: #211635; font-weight: 700; }
+#status { min-height: 1.5em; margin: 14px 0 0; }
+@media (max-width: 620px) {
+  .layout { grid-template-columns: 1fr; }
+  aside { order: -1; }
+  #reference { max-width: 94px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>ColorMosaic</h1>
+    <p>Choose a color and paint the grid to match the reference.</p>
+  </header>
+  <div class="layout">
+    <section class="panel" aria-labelledby="level">
+      <h2 id="level"></h2>
+      <div id="board" class="grid" role="group" aria-label="Painting grid"></div>
+      <p id="status" role="status"></p>
+      <div class="actions">
+        <button id="reset" class="action" type="button">Clear grid</button>
+        <button id="next" class="action" type="button" hidden>Next level</button>
+      </div>
+    </section>
+    <aside class="panel" aria-label="Reference and colors">
+      <h2>Reference</h2>
+      <div id="reference" class="grid" role="img"></div>
+      <h2>Colors</h2>
+      <div id="palette" role="group" aria-label="Paint colors"></div>
+    </aside>
+  </div>
+</main>
+<script>
+'use strict';
+
+const colors = {
+  '.': ['Sky', '#a5bcff'],
+  C: ['Coral', '#f0808d'],
+  G: ['Gold', '#ffd578'],
+  M: ['Mint', '#66d8b3'],
+  L: ['Lilac', '#b398f0'],
+  N: ['Navy', '#34416f'],
+  W: ['Cream', '#fff3d0'],
+};
+
+const levels = [
+  { name: 'Heart', rows: ['.....', '.C.C.', 'CCCCC', '.CCC.', '..C..'] },
+  { name: 'Sunflower', rows: [
+    '.......', '..GGG..', '.GGWGG.', '..GGG..', '...M...', '..MMM..', '...M...',
+  ] },
+  { name: 'Sailboat', rows: [
+    '.........', '....N....', '...WN....', '..WWN....', '.WWWNW...', 'WWWWNWW..',
+    '.CCCCCCC.', 'MMCCCCCMM', 'MMMMMMMMM',
+  ] },
+  { name: 'Midnight Lighthouse', rows: [
+    'NNNNNNNNNNN', 'NGNNNNNNGNN', 'NNNNWNNNNNN', 'GGNWWWNNGGN', 'NNNGWGNNNNN',
+    'NNNCCCNNNNN', 'NNNWWWNNNNN', 'NNNCCCNNNNN', 'NNNWWWNNNNN', 'LLLCCCMMMMM',
+    'LLLLLMMMMMM',
+  ] },
+];
+
+const saveKey = 'colormosaic-v1';
+const board = document.querySelector('#board');
+const reference = document.querySelector('#reference');
+const palette = document.querySelector('#palette');
+const levelHeading = document.querySelector('#level');
+const status = document.querySelector('#status');
+const next = document.querySelector('#next');
+const reset = document.querySelector('#reset');
+
+function readSave() {
+  try {
+    return JSON.parse(localStorage.getItem(saveKey));
+  } catch {
+    return null;
+  }
+}
+
+const saved = readSave();
+let levelIndex = Number.isInteger(saved?.level) && levels[saved.level] ? saved.level : 0;
+let target = [];
+let painting = [];
+let selected = '';
+
+function save() {
+  try {
+    localStorage.setItem(saveKey, JSON.stringify({ level: levelIndex, painting }));
+  } catch {
+    // Playing still works when browser storage is disabled.
+  }
+}
+
+function updateCell(cell, index, size) {
+  const color = colors[painting[index]];
+  cell.style.setProperty('--paint', color?.[1] ?? '');
+  cell.setAttribute('aria-label', `Row ${Math.floor(index / size) + 1}, column ${index % size + 1}: ${color?.[0] ?? 'unpainted'}`);
+}
+
+function updateProgress() {
+  const painted = painting.filter(Boolean).length;
+  const complete = target.every((color, index) => painting[index] === color);
+  next.hidden = !complete;
+  next.textContent = levelIndex === levels.length - 1 ? 'Play again' : 'Next level';
+  status.textContent = complete
+    ? (levelIndex === levels.length - 1 ? 'All mosaics complete!' : 'Mosaic complete!')
+    : painted === target.length
+      ? 'Grid filled. Compare your colors with the reference.'
+      : `${painted} / ${target.length} tiles painted`;
+}
+
+function render(previousPainting) {
+  const { name, rows } = levels[levelIndex];
+  const size = rows.length;
+  target = [...rows.join('')];
+  const available = [...new Set(target)];
+  painting = Array.isArray(previousPainting) && previousPainting.length === target.length
+    ? previousPainting.map(color => available.includes(color) ? color : '')
+    : target.map(() => '');
+  selected = available[0];
+
+  levelHeading.textContent = `Level ${levelIndex + 1} · ${name} · ${size} × ${size}`;
+  reference.setAttribute('aria-label', `${name} reference mosaic`);
+  palette.replaceChildren();
+  board.replaceChildren();
+  reference.replaceChildren();
+  board.style.setProperty('--size', size);
+  reference.style.setProperty('--size', size);
+
+  for (const color of available) {
+    const swatch = document.createElement('button');
+    const dot = document.createElement('span');
+    swatch.type = 'button';
+    swatch.className = 'swatch';
+    swatch.setAttribute('aria-pressed', String(selected === color));
+    dot.className = 'dot';
+    dot.style.setProperty('--paint', colors[color][1]);
+    swatch.append(dot, colors[color][0]);
+    swatch.addEventListener('click', () => {
+      selected = color;
+      palette.querySelector('[aria-pressed="true"]').setAttribute('aria-pressed', 'false');
+      swatch.setAttribute('aria-pressed', 'true');
+    });
+    palette.append(swatch);
+  }
+
+  target.forEach((color, index) => {
+    const sample = document.createElement('span');
+    sample.className = 'cell';
+    sample.style.setProperty('--paint', colors[color][1]);
+    reference.append(sample);
+
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className = 'cell';
+    updateCell(cell, index, size);
+    cell.addEventListener('click', () => {
+      painting[index] = selected;
+      updateCell(cell, index, size);
+      updateProgress();
+      save();
+    });
+    board.append(cell);
+  });
+  updateProgress();
+}
+
+reset.addEventListener('click', () => {
+  painting.fill('');
+  [...board.children].forEach((cell, index) => updateCell(cell, index, levels[levelIndex].rows.length));
+  updateProgress();
+  save();
+});
+
+next.addEventListener('click', () => {
+  levelIndex = (levelIndex + 1) % levels.length;
+  render();
+  board.firstElementChild.focus();
+  save();
+});
+
+render(saved?.painting);
+</script>
+</body>
+</html>
